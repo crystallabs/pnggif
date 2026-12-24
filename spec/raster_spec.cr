@@ -23,6 +23,11 @@ describe PNGGIF::Raster do
     end
   end
 
+  it "raises instead of writing past a destination that is too small" do
+    row = solid_bitmap(4, 1, 1, 2, 3)[0]
+    expect_raises(IndexError) { PNGGIF::Raster.pack_rgba(row, 4, Bytes.new(8)) }
+  end
+
   describe ".rgba" do
     it "keeps rows aligned when one is short" do
       bmp = solid_bitmap(2, 3, 1, 2, 3)

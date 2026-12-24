@@ -187,9 +187,10 @@ module PNGGIF
     # Writes the first *w* pixels of *row* into *dst* as `w * 4` RGBA bytes;
     # a short row is padded with transparent pixels, extra pixels are dropped.
     def self.pack_rgba(row : Array(PNGGIF::Pixel), w : Int32, dst : Bytes) : Nil
+      dst = dst[0, w * 4] # raises if *dst* is too small for the raw copy
       n = Math.min(w, row.size)
-      row.to_unsafe.as(UInt8*).copy_to(dst.to_unsafe, n * 4) if n > 0
-      dst[n * 4, (w - n) * 4].fill(0_u8)
+      row.to_unsafe.as(UInt8*).copy_to(dst.to_unsafe, n * 4)
+      (dst + n * 4).fill(0_u8)
     end
 
     # Builds a row of *w* pixels from the leading `w * 4` RGBA bytes of *src*.
@@ -238,7 +239,7 @@ module PNGGIF
           if a >= 255
             drow[cx] = PNGGIF::Pixel.new(sp.r, sp.g, sp.b, 255)
           else
-            dp = drow.unsafe_fetch(cx)
+            dp = drow[cx]
             ia = 255 - a
             drow[cx] = PNGGIF::Pixel.new(
               (sp.r * a + dp.r * ia) // 255,
