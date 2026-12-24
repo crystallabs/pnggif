@@ -214,7 +214,8 @@ module PNGGIF
     # Fills an annular sector (ring arc) in device pixels, centered at device
     # (cx, cy), between `r_inner`..`r_outer` radii, over `start_deg`..
     # `start_deg + sweep_deg`. `0°` is up (12 o'clock), angles increase
-    # clockwise. Vertical radius is scaled by `#pixel_aspect` so the ring is
+    # clockwise; a negative sweep goes counter-clockwise, and sweeps are capped
+    # at a full circle. Vertical radius is scaled by `#pixel_aspect` so the ring is
     # physically round on non-square backends. Works in device space, so the
     # geometry is independent of any window/viewport.
     def fill_ring(cx : Number, cy : Number, r_inner : Number, r_outer : Number,
@@ -230,17 +231,31 @@ module PNGGIF
       return unless all_finite?(ri, ro)
       return if ro <= 0
       ro = ELLIPSE_R_MAX.to_f if ro > ELLIPSE_R_MAX
+      # A negative inner radius would walk each spoke through the centre and
+      # out the other side, from arbitrarily far away.
+      ri = 0.0 if ri < 0
       cxf = cx.to_f
       cyf = cy.to_f
       start = start_deg.to_f
-      stop = start + sweep_deg.to_f
+      sweep = sweep_deg.to_f
       # Degenerate/non-finite angles: NaN comparisons are always false, so a
       # NaN start/stop would spin the spoke loop forever (or crash on the
       # NaN→Int32 conversion in `plot`); a non-positive `step` never lets `a`
       # reach `stop`. Bail on non-finite angles and clamp step to the default.
-      return unless all_finite?(start, stop)
+      return unless all_finite?(start, sweep)
+      # Keep the angles small: a huge sweep would draw the same circle over
+      # and over, and next to a huge start `step` would vanish in rounding.
+      start = start.remainder(360.0) if start.abs > 360.0
+      sweep = sweep.clamp(-360.0, 360.0)
+      # A negative sweep covers the same arc from its other end.
+      if sweep < 0
+        start += sweep
+        sweep = -sweep
+      end
+      stop = start + sweep
       step = step_deg.to_f
       step = 0.7 if !step.finite? || step <= 0.0
+      step = 0.05 if step < 0.05
       # Refine the angular step so adjacent spokes stay ≤ ~0.5 px apart at the
       # OUTER radius: at the 0.7° default the tangential spacing is
       # `ro · 0.0122` px, which exceeds 1 px for `ro ≳ 100` and shows radial

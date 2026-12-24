@@ -32,4 +32,24 @@ describe PNGGIF::Painter do
     PNGGIF::Painter.new(bmp).fill_rect 3, 0, Float64::INFINITY, 1
     alphas(bmp).should eq [0]
   end
+
+  describe "#fill_ring" do
+    ring = ->(ri : Float64, start : Float64, sweep : Float64, step : Float64) do
+      bmp = canvas 21, 21
+      PNGGIF::Painter.new(bmp).fill_ring 10, 10, ri, 8.0, start, sweep, step
+      shape bmp
+    end
+
+    it "terminates on huge radii, angles and tiny steps" do
+      full = ring.call(0.0, 0.0, 360.0, 0.7)
+      ring.call(-1e300, 0.0, 360.0, 0.7).should eq full
+      ring.call(0.0, 0.0, 1e300, 0.7).should eq full
+      ring.call(0.0, 0.0, 360.0, 1e-300).size.should eq 21
+      ring.call(4.0, 1e17, 360.0, 0.7).size.should eq 21
+    end
+
+    it "sweeps counter-clockwise for a negative angle" do
+      ring.call(4.0, 90.0, -90.0, 0.7).should eq ring.call(4.0, 0.0, 90.0, 0.7)
+    end
+  end
 end
