@@ -147,6 +147,8 @@ module PNGGIF
     @bytes_per_pixel = 1
     @byte_width = 0
     @idat = [] of Bytes
+    # The compressed data being decoded by `#decode_image`.
+    @compressed = IO::Memory.new(0)
     @raw_frames = [] of NamedTuple(fctl: Hash(String, Int32), fdat: Array(Bytes), idat: Bool)
     @actl : Hash(String, Int32)? = nil
 
@@ -258,14 +260,16 @@ module PNGGIF
         i += 4
         name = String.new(buf[i, 4])
         i += 4
-        # Stop on a truncated/corrupt chunk whose length overruns the buffer.
+        # Stop on a truncated/corrupt chunk whose length overruns the buffer,
+        # except that of image data what is there can still be shown.
         # Comparing as UInt32 avoids `to_i` overflowing on a length with the
         # high bit set, which would otherwise raise before this guard fires.
-        break if len > (buf.size - i).to_u32
-        n = len.to_i
+        left = buf.size - i
+        break if len > left.to_u32 && name != "IDAT" && name != "fdAT"
+        n = Math.min(len, left.to_u32).to_i
         data = buf[i, n]
         i += n
-        i += 4 # skip CRC
+        i += 4 if i < buf.size # skip CRC
 
         case name
         when "IHDR"
@@ -429,10 +433,16 @@ module PNGGIF
     # `decode_progressive` and `decode_interlaced`.
     private def read_scanline(io : IO, line : Bytes, prior : Bytes) : Bool
       n = 0
-      while n < line.size
-        got = io.read(line + n)
-        break if got == 0
-        n += got
+      begin
+        while n < line.size
+          got = io.read(line + n)
+          break if got == 0
+          n += got
+        end
+      rescue ex : Compress::Deflate::Error | IO::EOFError
+        # Running out of input is a truncated file; its lines so far are good.
+        # An error with input left is corrupt data.
+        raise ex if @compressed.pos < @compressed.size
       end
       return false if n == 0
       (line + n).fill(0u8)
@@ -474,7 +484,8 @@ module PNGGIF
     private def decode_image(buffers : Array(Bytes)) : Bitmap?
       return if buffers.empty?
       compute_metrics
-      bmp = Compress::Zlib::Reader.open(IO::Memory.new(join(buffers))) do |io|
+      @compressed = compressed = IO::Memory.new(join(buffers))
+      bmp = Compress::Zlib::Reader.open(compressed) do |io|
         @interlace == 1 ? decode_interlaced(io) : decode_progressive(io)
       end
       # Other depths match the key on raw samples in `build_pixel_row`.

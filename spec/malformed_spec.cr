@@ -46,6 +46,23 @@ describe "malformed PNG" do
       PNGGIF::PNG.new(png_of({"IDAT", zlib(Bytes[0, 0])}))
     end
   end
+
+  it "decodes the rows a truncated file still has" do
+    # Noise, so that the compressed size is spread evenly over the rows.
+    random = Random.new(1)
+    src = PNGGIF::Bitmap.new(200) { Array.new(200) { PNGGIF::Pixel.new(random.rand(256), random.rand(256), random.rand(256)) } }
+    data = PNGGIF.encode_png(src)
+    png = PNGGIF::PNG.new(data[0, data.size // 2])
+    png.bmp.size.should eq 200
+    png.bmp[80].should eq src[80]
+    png.bmp[120].all?(&.a.zero?).should be_true
+  end
+
+  it "still raises on corrupt compressed data" do
+    data = PNGGIF.encode_png(sample_bitmap(50, 50))
+    data[60, 40].fill(0xff_u8)
+    expect_raises(Compress::Deflate::Error) { PNGGIF::PNG.new(data) }
+  end
 end
 
 # `TRANSPARENT_GIF` with its logical screen and image sizes replaced and, if
