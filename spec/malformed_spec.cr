@@ -35,6 +35,12 @@ describe "malformed PNG" do
     end
   end
 
+  it "clamps acTL counts that do not fit Int32" do
+    png = PNGGIF::PNG.new(png_of({"IHDR", ihdr(1, 1)}, {"acTL", Bytes.new(8, 0xff_u8)}, {"IDAT", zlib(Bytes[0, 7])}))
+    png.num_plays.should eq Int32::MAX
+    png.bmp[0][0].r.should eq 7
+  end
+
   it "rejects a file without IHDR" do
     expect_raises(Exception, /missing IHDR/) do
       PNGGIF::PNG.new(png_of({"IDAT", zlib(Bytes[0, 0])}))

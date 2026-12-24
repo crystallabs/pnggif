@@ -339,8 +339,9 @@ module PNGGIF
         when "acTL"
           # numFrames(4) + numPlays(4) = 8 fixed bytes; skip a corrupt short acTL.
           next if data.size < 8
-          @actl = {"numFrames" => u32(data, 0).to_i, "numPlays" => u32(data, 4).to_i}
-          @num_plays = u32(data, 4).to_i
+          # Counts past Int32 (e.g. a writer's -1) are clamped, not raised on.
+          @num_plays = Math.min(u32(data, 4), Int32::MAX.to_u32).to_i
+          @actl = {"numFrames" => Math.min(u32(data, 0), Int32::MAX.to_u32).to_i, "numPlays" => @num_plays}
         when "fcTL"
           # parse_fctl reads through byte 25 (seq#(4) + w/h/x/y(16) + delay(4) +
           # dispose/blend(2) = 26 bytes); skip a corrupt short fcTL.
