@@ -237,6 +237,7 @@ module PNGGIF
       raise "bad png header" unless buf.size >= 8 && u32(buf, 0) == 0x89504e47 && u32(buf, 4) == 0x0d0a1a0a
 
       parse_chunks buf
+      raise "bad png: missing IHDR" if @width == 0
       idat = inflate(@idat, raw_data_size)
       raise "no image data" if idat.empty?
 
@@ -274,7 +275,7 @@ module PNGGIF
           # IHDR carries 13 fixed bytes (w/h/depth/colour/compression/filter/
           # interlace). The chunk-length guard above doesn't prove `data` is long
           # enough for these reads, so a corrupt short IHDR would otherwise raise
-          # a raw IndexError. Stop cleanly (downstream raises "no image data").
+          # a raw IndexError. Stop cleanly (downstream raises "missing IHDR").
           break if data.size < 13
           # Width/height are 4-byte fields but valid PNG values are 1..2^31-1; a
           # dimension with bit 31 set would make the next `.to_i` (UInt32->Int32)
@@ -282,7 +283,9 @@ module PNGGIF
           # decode error instead.
           w = u32(data, 0)
           h = u32(data, 4)
-          raise "bad png: invalid dimensions #{w}x#{h}" if w > Int32::MAX.to_u32 || h > Int32::MAX.to_u32
+          # Zero is invalid too, and would decode into a bitmap without rows or
+          # pixels that consumers index into.
+          raise "bad png: invalid dimensions #{w}x#{h}" unless 1 <= w <= Int32::MAX && 1 <= h <= Int32::MAX
           PNGGIF.check_pixels w, h, @max_pixels, "png"
           @width = w.to_i
           @height = h.to_i
