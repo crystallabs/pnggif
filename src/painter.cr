@@ -172,15 +172,17 @@ module PNGGIF
 
     # Fills a rectangle solid.
     def fill_rect(x : Number, y : Number, w : Number, h : Number) : Nil
+      # Infinity maps to the off-canvas sentinel on the *negative* side, which
+      # would fill from the opposite edge.
+      return unless all_finite?(x.to_f, y.to_f, w.to_f, h.to_f)
       x0, x1 = dx(x), dx(x + w)
       y0, y1 = dy(y), dy(y + h)
       x0, x1 = x1, x0 if x0 > x1
       y0, y1 = y1, y0 if y0 > y1
-      # Clamp to the bitmap before iterating: `to_px` maps non-finite
-      # coordinates to the far-off-canvas ±`PX_LIMIT` sentinel, and while
-      # `#plot` rejects every such pixel, a NaN×NaN rect would still
-      # *iterate* the full sentinel span (~10^12 plot calls, wedging the
-      # render fiber). Off-canvas spans collapse to an empty loop instead.
+      # Clamp to the bitmap before iterating: `#plot` rejects off-canvas
+      # pixels, but a huge rect would still *iterate* up to ±`PX_LIMIT` both
+      # ways (~10^12 plot calls, wedging the render fiber). Off-canvas spans
+      # collapse to an empty loop instead.
       x0 = Math.max(x0, 0)
       y0 = Math.max(y0, 0)
       x1 = Math.min(x1, @width - 1)

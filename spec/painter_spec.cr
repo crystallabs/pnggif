@@ -26,4 +26,10 @@ describe PNGGIF::Painter do
       rows[25].count('#').should eq 2 if b > 1 && a == 1
     end
   end
+
+  it "skips a rectangle with a non-finite size" do
+    bmp = canvas 6, 2
+    PNGGIF::Painter.new(bmp).fill_rect 3, 0, Float64::INFINITY, 1
+    alphas(bmp).should eq [0]
+  end
 end
