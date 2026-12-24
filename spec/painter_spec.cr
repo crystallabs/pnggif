@@ -52,4 +52,17 @@ describe PNGGIF::Painter do
       ring.call(4.0, 90.0, -90.0, 0.7).should eq ring.call(4.0, 0.0, 90.0, 0.7)
     end
   end
+
+  describe "with a translucent pen" do
+    it "keeps the pen's color on a transparent pixel and blends over an opaque one" do
+      bmp = [[PNGGIF::Pixel.new(0, 0, 0, 0), PNGGIF::Pixel.new(0, 0, 200)]]
+      p = PNGGIF::Painter.new(bmp)
+      p.pen = 0xff0000
+      p.pen_alpha = 128_u8
+      p.draw_line 0, 0, 1, 0
+      bmp.should eq [[PNGGIF::Pixel.new(255, 0, 0, 128), PNGGIF::Pixel.new(128, 0, 100)]]
+      p.draw_point 0, 0
+      bmp[0][0].should eq PNGGIF::Pixel.new(255, 0, 0, 192)
+    end
+  end
 end

@@ -335,12 +335,24 @@ module PNGGIF
       if @pen_alpha >= 255
         row[x] = @pen_px
       else
+        # Source-over with straight alpha: the old color counts only as far as
+        # it is itself opaque, so a transparent pixel doesn't darken the pen.
         old = row[x]
+        af = @pen_af
+        ia = @pen_ia
+        oa = 1.0
+        if old.a < 255
+          ia *= old.a / 255.0
+          oa = af + ia
+          return if oa <= 0.0
+          af /= oa
+          ia /= oa
+        end
         row[x] = PNGGIF::Pixel.new(
-          (@pen_px.r * @pen_af + old.r * @pen_ia).round.to_i,
-          (@pen_px.g * @pen_af + old.g * @pen_ia).round.to_i,
-          (@pen_px.b * @pen_af + old.b * @pen_ia).round.to_i,
-          Math.max(@pen_alpha.to_i, old.a))
+          (@pen_px.r * af + old.r * ia).round.to_i,
+          (@pen_px.g * af + old.g * ia).round.to_i,
+          (@pen_px.b * af + old.b * ia).round.to_i,
+          (oa * 255.0).round.to_i)
       end
     end
 
