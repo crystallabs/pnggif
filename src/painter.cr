@@ -380,6 +380,10 @@ module PNGGIF
     # Bresenham line. *first* and *last* tell whether to draw the end points,
     # for lines that share them with a neighbour.
     private def line(x0 : Int32, y0 : Int32, x1 : Int32, y1 : Int32, first : Bool = true, last : Bool = true) : Nil
+      # Wholly to one side of the bitmap: don't walk its up to 2·`PX_LIMIT`
+      # pixels just to reject each.
+      return if (x0 < 0 && x1 < 0) || (x0 >= @width && x1 >= @width) ||
+                (y0 < 0 && y1 < 0) || (y0 >= @height && y1 >= @height)
       dx = (x1 - x0).abs
       dy = -(y1 - y0).abs
       sx = x0 < x1 ? 1 : -1
