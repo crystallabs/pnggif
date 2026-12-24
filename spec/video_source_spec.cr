@@ -1,0 +1,39 @@
+require "./spec_helper"
+require "file_utils"
+
+private alias Video = PNGGIF::VideoSource
+
+# Yields a scratch directory, provided ffmpeg and ffprobe are installed.
+private def with_ffmpeg(&)
+  pending! "ffmpeg not installed" unless Process.find_executable("ffmpeg") && Process.find_executable("ffprobe")
+  dir = File.tempname("pnggif")
+  Dir.mkdir dir
+  begin
+    yield dir
+  ensure
+    FileUtils.rm_rf dir
+  end
+end
+
+private def ffmpeg(*args : String) : Nil
+  status = Process.run("ffmpeg", {"-v", "error", "-y"}.to_a + args.to_a)
+  raise "ffmpeg failed" unless status.success?
+end
+
+# Writes a *seconds* long 64x32 video at 10 fps.
+private def make_video(path : String, seconds = "0.3", filter = "null") : Nil
+  ffmpeg "-f", "lavfi", "-i", "testsrc=s=64x32:r=10:d=#{seconds}", "-vf", filter, "-c:v", "mpeg4", "file:#{path}"
+end
+
+describe PNGGIF::VideoSource do
+  it "decodes a video eagerly and as a stream" do
+    with_ffmpeg do |dir|
+      make_video "#{dir}/a.mp4"
+      png = Video.decode("#{dir}/a.mp4").should_not be_nil
+      {png.width, png.height, png.frames.try(&.size)}.should eq({64, 32, 3})
+      stream = Video::Stream.open("#{dir}/a.mp4").should_not be_nil
+      stream.next_frame.should eq png.bmp
+      stream.close
+    end
+  end
+end
