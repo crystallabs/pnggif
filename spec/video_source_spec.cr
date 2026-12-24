@@ -36,4 +36,17 @@ describe PNGGIF::VideoSource do
       stream.close
     end
   end
+
+  it "keeps the displayed proportions of rotated and anamorphic videos" do
+    with_ffmpeg do |dir|
+      make_video "#{dir}/a.mp4"
+      ffmpeg "-display_rotation", "90", "-i", "#{dir}/a.mp4", "-c", "copy", "#{dir}/rotated.mp4"
+      png = Video.decode("#{dir}/rotated.mp4").should_not be_nil
+      {png.width, png.height}.should eq({32, 64})
+
+      make_video "#{dir}/wide.mp4", filter: "setsar=2/1"
+      png = Video.decode("#{dir}/wide.mp4").should_not be_nil
+      {png.width, png.height}.should eq({128, 32})
+    end
+  end
 end

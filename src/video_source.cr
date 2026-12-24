@@ -288,14 +288,25 @@ module PNGGIF
       d < 1 ? 1 : d
     end
 
-    # Reads width / height / average frame rate via ffprobe. Returns `nil` if
-    # ffprobe is missing or the file has no usable video stream.
+    # Reads the displayed width / height and the average frame rate via ffprobe.
+    # Returns `nil` if ffprobe is missing or the file has no usable video stream.
+    #
+    # The displayed size is the coded one corrected for non-square pixels and
+    # for the rotation phones record, which ffmpeg applies before scaling;
+    # scaling to the coded proportions would distort the picture.
     # :nodoc:
     def probe(file : String) : Info?
-      fields = ffprobe_fields(file, "width,height,avg_frame_rate") || return
+      fields = ffprobe_fields(file, "width,height,avg_frame_rate,sample_aspect_ratio" \
+                                    ":stream_side_data=rotation:stream_tags=rotate") || return
       w = fields["width"]?.try(&.to_i?) || 0
       h = fields["height"]?.try(&.to_i?) || 0
       return if w <= 0 || h <= 0
+      num, _, den = (fields["sample_aspect_ratio"]? || "").partition(':')
+      sar = (num.to_f? || 0.0) / (den.to_f? || 1.0)
+      w = Math.max(1, (w * sar).round.to_i) if sar.finite? && sar > 0
+      # Older ffprobe versions report a tag instead of side data.
+      rotation = (fields["rotation"]? || fields["TAG:rotate"]?).try(&.to_f?) || 0.0
+      w, h = h, w if rotation.round.to_i.abs % 180 == 90
       Info.new w, h, parse_frame_rate(fields["avg_frame_rate"]?)
     rescue
       nil
