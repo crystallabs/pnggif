@@ -251,6 +251,11 @@ module PNGGIF
       @frames = build_apng_frames
       @width = @canvas_width
       @height = @canvas_height
+
+      # These are views into the file; don't keep it alive with the image.
+      @idat.clear
+      @raw_frames.clear
+      @compressed = IO::Memory.new(0)
     end
 
     private def parse_chunks(buf : Bytes)
