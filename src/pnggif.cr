@@ -238,12 +238,9 @@ module PNGGIF
 
       parse_chunks buf
       raise "bad png: missing IHDR" if @width == 0
-      idat = inflate(@idat, raw_data_size)
-      raise "no image data" if idat.empty?
-
       # Parse the default image (IDAT) at the IHDR dimensions first; this is the
       # static representation used when animation is disabled.
-      @bmp = decode_image idat
+      @bmp = decode_image(@idat) || raise "no image data"
       @canvas_width = @width
       @canvas_height = @height
 
@@ -334,7 +331,7 @@ module PNGGIF
           end
         when "IDAT"
           # `data` is a zero-copy view into `buf`, which stays alive for the whole
-          # decode; `inflate` copies it out, so no defensive dup is needed.
+          # decode, so no defensive dup is needed.
           @idat << data
         when "acTL"
           # numFrames(4) + numPlays(4) = 8 fixed bytes; skip a corrupt short acTL.
@@ -397,9 +394,7 @@ module PNGGIF
         else
           @width = fc["width"]
           @height = fc["height"]
-          idat = inflate(rf[:fdat], raw_data_size)
-          next if idat.empty?
-          bmp = decode_image idat
+          bmp = decode_image(rf[:fdat]) || next
         end
         den = fc["delayDen"] == 0 ? 100 : fc["delayDen"]
         # Integer math: delay is delayNum/delayDen seconds, in milliseconds. The
@@ -427,28 +422,22 @@ module PNGGIF
 
     # --------------------------------------------------------------- scanlines
 
-    # Reads one filtered scanline out of *data* at *pos* into the caller's
-    # fixed-size `line` buffer and unfilters it in place against *prior*,
-    # returning the position just past the consumed `1 + line.size` bytes.
-    # `pos` must be `< data.size`; the copy is clamped with `Math.min` so a
-    # truncated final line can't read past the buffer, and any short tail is
-    # zero-filled. Shared by `decode_progressive` and `decode_interlaced`.
-    private def read_scanline(data : Bytes, pos : Int32, line : Bytes, prior : Bytes) : Int32
-      filter = data[pos].to_i
-      pos += 1
-      width = line.size
-      n = Math.min(width, data.size - pos)
-      data[pos, n].copy_to(line) if n > 0
-      if n < width
-        k = n < 0 ? 0 : n
-        while k < width
-          line[k] = 0u8
-          k += 1
-        end
+    # Reads one filtered scanline from *io* into the caller's `line` buffer
+    # (filter-type byte, then the packed samples) and unfilters the samples in
+    # place against *prior*, a buffer of the same shape. Returns `false` when
+    # the stream has ended; a line it ends within is zero-filled. Shared by
+    # `decode_progressive` and `decode_interlaced`.
+    private def read_scanline(io : IO, line : Bytes, prior : Bytes) : Bool
+      n = 0
+      while n < line.size
+        got = io.read(line + n)
+        break if got == 0
+        n += got
       end
-      pos += width
-      unfilter_line filter, line, prior
-      pos
+      return false if n == 0
+      (line + n).fill(0u8)
+      unfilter_line line[0].to_i, line + 1, prior + 1
+      true
     end
 
     private def compute_metrics
@@ -468,63 +457,56 @@ module PNGGIF
     # MSB-first, with the last byte's remaining bits unused).
     private def row_bytes(pixels : Int32) : Int32
       n = (pixels.to_i64 * @bits_per_pixel + 7) // 8
-      raise "bad png: image too wide" if n > Int32::MAX
+      raise "bad png: image too wide" if n >= Int32::MAX # leaves room for the filter byte
       n.to_i
     end
 
     # Adam7 interlace passes as `{xstart, ystart, xstep, ystep}`.
     ADAM7 = { {0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4}, {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2} }
 
-    # Most inflated bytes one image may need; `IO::Memory` can't grow past it.
-    MAX_RAW_BYTES = 1_i64 << 30
-
-    # Inflated bytes a `@width` x `@height` image occupies at the IHDR format:
-    # a filter byte plus the packed samples per scanline (per Adam7 pass line
-    # when interlaced). Anything a stream carries past this is never decoded.
-    private def raw_data_size : Int64
+    # Decodes the zlib stream split over *buffers* (IDAT/fdAT payloads) into a
+    # `Bitmap` of exactly `@height` rows × `@width` pixels, or `nil` if it holds
+    # no data. Scanlines are inflated one at a time and converted directly into
+    # `Pixel`s via `build_pixel_row`, so the raw image is never held in memory
+    # and anything a stream carries past the declared size is never inflated;
+    # the Adam7 path scatters each pass line's pixels into place. Rows/pixels a
+    # short stream never reaches are left transparent.
+    private def decode_image(buffers : Array(Bytes)) : Bitmap?
+      return if buffers.empty?
       compute_metrics
-      total = 0_i64
-      if @interlace == 1
-        ADAM7.each do |(xstart, ystart, xstep, ystep)|
-          next if xstart >= @width || ystart >= @height
-          ppr = (@width - xstart + xstep - 1) // xstep
-          lines = (@height - ystart + ystep - 1) // ystep
-          total += lines.to_i64 * (1_i64 + row_bytes(ppr))
-        end
-      else
-        total = @height.to_i64 * (1_i64 + @byte_width)
+      bmp = Compress::Zlib::Reader.open(IO::Memory.new(join(buffers))) do |io|
+        @interlace == 1 ? decode_interlaced(io) : decode_progressive(io)
       end
-      raise "bad png: image data too large" if total > MAX_RAW_BYTES
-      total
-    end
-
-    # Decodes the IDAT/fdAT byte stream straight into a `Bitmap` of exactly
-    # `@height` rows × `@width` pixels. Each unfiltered scanline converts
-    # directly into `Pixel`s via `build_pixel_row` (no full-image samples
-    # buffer); the Adam7 path scatters each pass line's pixels into place.
-    # Rows/pixels a truncated stream never reaches are left transparent.
-    private def decode_image(data : Bytes) : Bitmap
-      compute_metrics
-      bmp = @interlace == 1 ? decode_interlaced(data) : decode_progressive(data)
       # Other depths match the key on raw samples in `build_pixel_row`.
-      apply_color_trns bmp if @trns && @bit_depth == 8
+      apply_color_trns bmp if bmp && @trns && @bit_depth == 8
       bmp
     end
 
-    private def decode_progressive(data : Bytes) : Bitmap
+    # Concatenates *buffers*; a single one (small PNGs, per-frame fdAT) is
+    # returned as is.
+    private def join(buffers : Array(Bytes)) : Bytes
+      return buffers[0] if buffers.size == 1
+      joined = Bytes.new(buffers.sum(&.size))
+      off = 0
+      buffers.each do |b|
+        b.copy_to(joined + off)
+        off += b.size
+      end
+      joined
+    end
+
+    private def decode_progressive(io : IO) : Bitmap?
       rows = Bitmap.new(@height)
       # Two reusable buffers swapped each scanline (this line / previous line)
       # instead of allocating a fresh Bytes per row.
-      prior = Bytes.new(@byte_width)
-      line = Bytes.new(@byte_width)
-      pos = 0
-      # Bounded by `@height`: a stream carrying more scanlines than IHDR
-      # declares used to grow `bmp` past `#height`.
-      while rows.size < @height && pos < data.size
-        pos = read_scanline(data, pos, line, prior)
-        rows << build_pixel_row(line, @width)
+      prior = Bytes.new(@byte_width + 1)
+      line = Bytes.new(@byte_width + 1)
+      # Bounded by `@height`: a stream may carry more scanlines than declared.
+      while rows.size < @height && read_scanline(io, line, prior)
+        rows << build_pixel_row(line + 1, @width)
         prior, line = line, prior
       end
+      return if rows.empty?
       while rows.size < @height
         rows << Array(Pixel).new(@width, Pixel.new(0, 0, 0, 0))
       end
@@ -534,23 +516,23 @@ module PNGGIF
     # Adam7 deinterlacing: each pass is a sequence of independently filtered
     # reduced-image scanlines (`ppr` pixels wide), whose pixels land on the
     # canvas at `(xstart + k*xstep, y)`.
-    private def decode_interlaced(data : Bytes) : Bitmap
-      rows = Bitmap.new(@height) { Array(Pixel).new(@width, Pixel.new(0, 0, 0, 0)) }
-      pos = 0
+    private def decode_interlaced(io : IO) : Bitmap?
+      rows = nil
       ADAM7.each do |(xstart, ystart, xstep, ystep)|
         next if xstart >= @width || ystart >= @height
         ppr = (@width - xstart + xstep - 1) // xstep
-        size = row_bytes(ppr)
+        size = row_bytes(ppr) + 1
         # Fresh (zeroed) buffers per pass: the first line of every pass
         # unfilters against a zero prior.
         prior = Bytes.new(size)
         line = Bytes.new(size)
         y = ystart
-        while y < @height && pos < data.size
-          pos = read_scanline(data, pos, line, prior)
+        while y < @height
+          return rows unless read_scanline(io, line, prior)
+          rows ||= Bitmap.new(@height) { Array(Pixel).new(@width, Pixel.new(0, 0, 0, 0)) }
           dest = rows[y]
           x = xstart
-          build_pixel_row(line, ppr).each do |px|
+          build_pixel_row(line + 1, ppr).each do |px|
             dest[x] = px
             x += xstep
           end
@@ -1017,34 +999,6 @@ module PNGGIF
       status = Process.run(cmd, ["-", "png:-"], input: IO::Memory.new(input), output: stdout, error: Process::Redirect::Close)
       raise "cannot decode image: ImageMagick `#{cmd}` could not convert it" unless status.success?
       stdout.to_slice
-    end
-
-    # ------------------------------------------------------------- decompress
-
-    # Inflates the concatenated *buffers*, reading at most *limit* bytes of
-    # output so a stream expanding past what the image needs is cut off.
-    private def inflate(buffers : Array(Bytes), limit : Int64) : Bytes
-      return Bytes.empty if buffers.empty?
-      # Single chunk (small PNGs, per-frame fdAT): `IO::Memory` wraps the slice
-      # without copying, so skip allocating + filling the `combined` buffer.
-      if buffers.size == 1
-        return inflate_bounded(IO::Memory.new(buffers[0]), limit)
-      end
-      total = buffers.sum(&.size)
-      combined = Bytes.new(total)
-      off = 0
-      buffers.each do |b|
-        b.copy_to(combined + off)
-        off += b.size
-      end
-      inflate_bounded(IO::Memory.new(combined), limit)
-    end
-
-    private def inflate_bounded(io : IO, limit : Int64) : Bytes
-      mem = IO::Memory.new
-      # At least one byte, so a present stream never reads back as empty.
-      Compress::Zlib::Reader.open(io) { |z| IO.copy z, mem, Math.max(limit, 1_i64) }
-      mem.to_slice
     end
 
     # ------------------------------------------------------------- byte utils
