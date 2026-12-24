@@ -252,9 +252,10 @@ module PNGGIF
     end
 
     # Estimates the total frame count via ffprobe (nb_frames, else
-    # duration × fps), or `nil` when unknown.
+    # duration × fps), or `nil` when unknown. Matroska/WebM have neither per
+    # stream, only a duration for the whole file.
     def estimate_frames(file : String) : Int32?
-      fields = ffprobe_fields(file, "nb_frames,avg_frame_rate,duration") || return
+      fields = ffprobe_fields(file, "nb_frames,avg_frame_rate,duration:format=duration") || return
       nb = fields["nb_frames"]?.try(&.to_i?) || 0
       return nb if nb > 0
       dur = fields["duration"]?.try(&.to_f?) || 0.0
@@ -313,8 +314,10 @@ module PNGGIF
     end
 
     # Runs ffprobe for the first video stream, requesting *entries* (a
-    # comma-separated `stream=…` field list), and returns the printed
-    # `key => value` pairs — or `nil` if ffprobe is missing / fails.
+    # comma-separated `stream=…` field list, optionally followed by further
+    # `:section=…` lists), and returns the printed `key => value` pairs — or
+    # `nil` if ffprobe is missing / fails. Unknown (`N/A`) values are left out;
+    # of a key in several sections, the first known value is kept.
     # :nodoc:
     def ffprobe_fields(file : String, entries : String) : Hash(String, String)?
       stdout = IO::Memory.new
@@ -327,7 +330,8 @@ module PNGGIF
       fields = {} of String => String
       stdout.to_s.each_line do |line|
         key, _, val = line.partition('=')
-        fields[key.strip] = val
+        key = key.strip
+        fields[key] = val unless val == "N/A" || fields.has_key?(key)
       end
       fields
     rescue

@@ -49,4 +49,13 @@ describe PNGGIF::VideoSource do
       {png.width, png.height}.should eq({128, 32})
     end
   end
+
+  it "estimates the length of a Matroska file, which has no per-stream one" do
+    with_ffmpeg do |dir|
+      make_video "#{dir}/a.mkv", "2"
+      Video.estimate_frames("#{dir}/a.mkv").should eq 20
+      Video.mode("#{dir}/a.mkv", max_frames: 10).stream?.should be_true
+      Video.mode("#{dir}/a.mkv", max_frames: 30).eager?.should be_true
+    end
+  end
 end
