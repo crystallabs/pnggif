@@ -1,3 +1,5 @@
+require "bit_array"
+
 module PNGGIF
   # A small `QPainter`-style 2D rasterizer that draws into a `PNGGIF::Bitmap`
   # (RGBA pixels). Backend-agnostic: knows nothing about terminals, cells,
@@ -147,11 +149,16 @@ module PNGGIF
     # Connects consecutive points with line segments.
     def draw_polyline(points : Array(Tuple(Float64, Float64))) : Nil
       return if points.size < 2
+      joined = false # whether the previous segment already drew this one's start
       (1...points.size).each do |i|
         a = points[i - 1]
         b = points[i]
-        next unless all_finite?(a[0], a[1], b[0], b[1])
-        line dx(a[0]), dy(a[1]), dx(b[0]), dy(b[1])
+        unless all_finite?(a[0], a[1], b[0], b[1])
+          joined = false
+          next
+        end
+        line dx(a[0]), dy(a[1]), dx(b[0]), dy(b[1]), first: !joined
+        joined = true
       end
     end
 
@@ -164,10 +171,13 @@ module PNGGIF
       # rejected off-canvas plots per edge. Skip the whole rect instead.
       return unless all_finite?(x.to_f, y.to_f, w.to_f, h.to_f)
       x0, y0, x1, y1 = dx(x), dy(y), dx(x + w), dy(y + h)
-      line x0, y0, x1, y0
-      line x1, y0, x1, y1
-      line x1, y1, x0, y1
-      line x0, y1, x0, y0
+      return line(x0, y0, x1, y1) if x0 == x1 || y0 == y1
+      # Each side leaves its end corner to the next one, so that a translucent
+      # pen covers the corners once.
+      line x0, y0, x1, y0, last: false
+      line x1, y0, x1, y1, last: false
+      line x1, y1, x0, y1, last: false
+      line x0, y1, x0, y0, last: false
     end
 
     # Fills a rectangle solid.
@@ -264,6 +274,9 @@ module PNGGIF
       fine = (0.5 / ro) * 180.0 / Math::PI
       fine = 0.05 if fine < 0.05
       step = fine if step > fine
+      # Spokes overlap towards the centre, so a translucent pen must keep track
+      # of the pixels it has covered to blend each only once.
+      seen = @pen_alpha < 255 ? BitArray.new(@width * @height) : nil
       a = start
       # Draw spokes at `start, start+step, …`, and always a final spoke at
       # exactly `stop` so the arc reaches its full extent instead of stopping
@@ -276,8 +289,16 @@ module PNGGIF
         sa = Math.sin(rad) * @pixel_aspect
         r = ri
         while r <= ro
-          plot to_px(cxf + r * ca), to_px(cyf + r * sa)
+          x = to_px(cxf + r * ca)
+          y = to_px(cyf + r * sa)
           r += 0.5
+          next if x < 0 || y < 0 || x >= @width || y >= @height
+          if seen
+            at = y * @width + x
+            next if seen[at]
+            seen[at] = true
+          end
+          plot_in @bmp[y], x
         end
         break if a >= stop
         a += step
@@ -356,8 +377,9 @@ module PNGGIF
       end
     end
 
-    # Bresenham line.
-    private def line(x0 : Int32, y0 : Int32, x1 : Int32, y1 : Int32) : Nil
+    # Bresenham line. *first* and *last* tell whether to draw the end points,
+    # for lines that share them with a neighbour.
+    private def line(x0 : Int32, y0 : Int32, x1 : Int32, y1 : Int32, first : Bool = true, last : Bool = true) : Nil
       dx = (x1 - x0).abs
       dy = -(y1 - y0).abs
       sx = x0 < x1 ? 1 : -1
@@ -365,8 +387,9 @@ module PNGGIF
       err = dx + dy
       x, y = x0, y0
       loop do
-        plot x, y
-        break if x == x1 && y == y1
+        at_end = x == x1 && y == y1
+        plot x, y if (first || x != x0 || y != y0) && (last || !at_end)
+        break if at_end
         e2 = 2 * err
         if e2 >= dy
           err += dy
@@ -402,8 +425,10 @@ module PNGGIF
       end
       # Region 2
       d2 = b2 * (x + 0.5) * (x + 0.5) + a2 * (y - 1) * (y - 1) - a2 * b2
+      drawn = 0
       while y >= 0
         four_way cx, cy, x, y
+        drawn = x
         if d2 > 0
           y -= 1; dy -= 2_i64 * a2; d2 += a2 - dy
         else
@@ -411,6 +436,7 @@ module PNGGIF
         end
       end
       # On flat ellipses `y` runs out before `x` has reached the tips.
+      x = drawn + 1
       while x <= a
         four_way cx, cy, x, 0
         x += 1
@@ -418,10 +444,12 @@ module PNGGIF
     end
 
     private def four_way(cx : Int32, cy : Int32, x : Int32, y : Int32) : Nil
+      # On an axis the mirror images coincide; draw them once.
       plot cx + x, cy + y
-      plot cx - x, cy + y
+      plot cx - x, cy + y if x != 0
+      return if y == 0
       plot cx + x, cy - y
-      plot cx - x, cy - y
+      plot cx - x, cy - y if x != 0
     end
   end
 end

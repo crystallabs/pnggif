@@ -64,5 +64,26 @@ describe PNGGIF::Painter do
       p.draw_point 0, 0
       bmp[0][0].should eq PNGGIF::Pixel.new(255, 0, 0, 192)
     end
+
+    it "covers every pixel of a shape once" do
+      {
+        "rect"     => ->(p : PNGGIF::Painter) { p.draw_rect 3, 3, 10, 8 },
+        "flat"     => ->(p : PNGGIF::Painter) { p.draw_rect 3, 3, 10, 0 },
+        "point"    => ->(p : PNGGIF::Painter) { p.draw_rect 3, 3, 0, 0 },
+        "polyline" => ->(p : PNGGIF::Painter) { p.draw_polyline [{2.0, 2.0}, {9.0, 5.0}, {9.0, 5.0}, {15.0, 1.0}] },
+        "ellipse"  => ->(p : PNGGIF::Painter) { p.draw_ellipse 12, 12, 9, 6 },
+        "thin"     => ->(p : PNGGIF::Painter) { p.draw_ellipse 12, 12, 11, 1 },
+        "ring"     => ->(p : PNGGIF::Painter) { p.fill_ring 12, 12, 0, 9 },
+      }.each do |name, draw|
+        solid = canvas 25, 25
+        draw.call PNGGIF::Painter.new(solid)
+        bmp = canvas 25, 25
+        p = PNGGIF::Painter.new(bmp)
+        p.pen_alpha = 100_u8
+        draw.call p
+        {name, alphas(bmp)}.should eq({name, [0, 100]})
+        shape(bmp).should eq shape(solid)
+      end
+    end
   end
 end
