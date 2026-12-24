@@ -47,3 +47,30 @@ describe "malformed PNG" do
     end
   end
 end
+
+# `TRANSPARENT_GIF` with its logical screen and image sizes replaced and, if
+# given, other LZW data (one sub-block, minimum code size 2).
+private def gif_of(screen : Tuple(Int32, Int32), image : Tuple(Int32, Int32), lzw : Bytes? = nil) : Bytes
+  gif = TRANSPARENT_GIF.dup
+  gif[6], gif[8], gif[32], gif[34] = {screen[0], screen[1], image[0], image[1]}.map(&.to_u8)
+  return gif unless lzw
+  io = IO::Memory.new
+  io.write gif[0, 38]
+  io.write_byte lzw.size.to_u8
+  io.write lzw
+  io.write Bytes[0, 0x3b]
+  io.to_slice
+end
+
+describe "malformed GIF" do
+  it "stops at the frame size even when one code covers the whole image" do
+    # 3-bit codes: Clear, then literal 1 followed by more data than one pixel.
+    image = PNGGIF::GIF.new(gif_of({1, 1}, {1, 1}, Bytes[0b10_001_100, 0xff, 0xff, 0xff])).images.first
+    image.bmp.should eq [[PNGGIF::Pixel.new(255, 255, 255)]]
+  end
+
+  it "leaves pixels a short stream does not reach transparent" do
+    image = PNGGIF::GIF.new(gif_of({2, 2}, {2, 2}, Bytes[0b00_001_100])).images.first
+    image.bmp.map(&.map(&.a)).should eq [[255, 0], [0, 0]]
+  end
+end

@@ -1198,7 +1198,7 @@ module PNGGIF
       img.width = u16(buf, p).to_i; p += 2
       img.height = u16(buf, p).to_i; p += 2
       # width/height are each u16 (0..65535), so their product (pixel count, used
-      # below for `lzw_decompress`'s capacity and the interlaced sample buffer)
+      # below for `lzw_decompress`'s output size)
       # can overflow Int32 for a frame with width*height > Int32::MAX (~46341²).
       # Reject it up front via an Int64 product for a clean decode error.
       raise "bad gif image: dimensions #{img.width}x#{img.height} too large" if img.width.to_i64 * img.height.to_i64 > Int32::MAX
@@ -1223,9 +1223,8 @@ module PNGGIF
       raise "bad gif image: truncated image data" unless p < buf.size
       code_size = buf[p].to_i; p += 1
       # The GIF LZW minimum code size is 2..8 (the color-table bit depth). A
-      # corrupt value drives `lzw_decompress`'s `cc = 1 << code_size`: e.g. ~30
-      # makes `cc` a billion, OOM-killing the process via unbounded allocation;
-      # >=31 wraps `cc` negative and corrupts the decode. Reject it up front.
+      # corrupt value would make `lzw_decompress`'s literal codes overrun its
+      # fixed-size table. Reject it up front.
       raise "bad gif image: invalid LZW minimum code size #{code_size}" unless 2 <= code_size <= 8
       lzw, p = gather_subblocks(buf, p)
 
@@ -1242,194 +1241,113 @@ module PNGGIF
       p
     end
 
-    # Maps one GIF color index to its `Pixel`: looks the index up in the active
-    # (global or local) palette, falling back to transparent for an out-of-range
-    # index, and clears alpha to 0 when the index is the graphic-control
-    # transparent color. Shared by the interlaced and non-interlaced builders.
-    private def gif_color(table : Array(Pixel), b : Int32, transparent : Int32) : Pixel
-      color = table[b]? || Pixel.new(0, 0, 0, 0)
-      return Pixel.new(color.r, color.g, color.b, 0) if transparent >= 0 && b == transparent
-      color
-    end
-
-    # Packs a flat, row-major pixel sequence into a `Bitmap` of *h* rows x *w*
-    # columns, yielding each cell's flat index `0...(w*h)` and storing the
-    # `Pixel` the block returns. Shared by the non-interlaced and (post-
-    # reassembly) interlaced GIF bitmap builders.
-    private def pack_pixel_rows(w : Int32, h : Int32, &) : Bitmap
-      bmp = Bitmap.new(h)
-      k = 0
-      h.times do
-        line = Array(Pixel).new(w)
-        w.times do
-          line << yield k
-          k += 1
-        end
-        bmp << line
-      end
-      bmp
-    end
-
-    private def build_gif_bitmap(img, indices, table, transparent)
+    # Turns the decoded *indices* into *img*'s bitmap. An index outside *table*
+    # and pixels the stream never reached are transparent, as is the
+    # graphic-control *transparent* index (which keeps its RGB).
+    private def build_gif_bitmap(img, indices : Bytes, table : Array(Pixel), transparent : Int32)
       w = img.width
       h = img.height
-
-      unless img.interlaced?
-        # Non-interlaced indices arrive in row-major order, so write straight
-        # into the bitmap rows — no intermediate flat buffer or second pass.
-        n = indices.size
-        img.bmp = pack_pixel_rows(w, h) do |k|
-          k < n ? gif_color(table, indices[k], transparent) : Pixel.new(0, 0, 0, 0)
-        end
-        return
+      colors = Array(Pixel).new(256) { |i| table[i]? || Pixel.new(0, 0, 0, 0) }
+      if transparent >= 0
+        c = colors[transparent]
+        colors[transparent] = Pixel.new(c.r, c.g, c.b, 0)
       end
 
-      # Interlaced: the index stream carries the rows in four passes (rows
-      # 0,8,16…, then 4,12…, then 2,6,10…, then the odd rows), so walk the
-      # passes and fill `bmp` row by row. Rows the stream never reaches stay
-      # transparent; indices past the last pass are ignored.
-      bmp = Bitmap.new(h) { Array(Pixel).new(w, Pixel.new(0, 0, 0, 0)) }
-      k = 0
-      n = indices.size
-      { {0, 8}, {4, 8}, {2, 4}, {1, 2} }.each do |(start, step)|
-        y = start
-        while y < h && k < n
-          line = bmp[y]
-          x = 0
-          while x < w && k < n
-            line[x] = gif_color(table, indices[k], transparent)
-            x += 1
-            k += 1
+      # Which line of the stream each bitmap row is. Interlaced streams carry
+      # the rows in four passes: 0,8,16…, then 4,12…, then 2,6,10…, then the
+      # odd ones.
+      lines = Array(Int32).new(h, &.itself)
+      if img.interlaced?
+        n = 0
+        { {0, 8}, {4, 8}, {2, 4}, {1, 2} }.each do |(start, step)|
+          start.step(to: h, by: step, exclusive: true) do |y|
+            lines[y] = n
+            n += 1
           end
-          y += step
         end
       end
-      img.bmp = bmp
-    end
 
-    # Builds the LZW dictionary in its initial / post-Clear state: `cc` literal
-    # entries (each `{value, prev = -1, first = value}`) followed by two reserved
-    # slots for the Clear (cc) and EOI (cc+1) codes, keeping the array index in
-    # lockstep with `ntable` (which starts at cc+2). Shared by `lzw_decompress`'s
-    # up-front init and its Clear-code handler, which must reset identically.
-    private def lzw_init_table(cc : Int32) : Array(Tuple(Int32, Int32, Int32))
-      table = [] of Tuple(Int32, Int32, Int32)
-      cc.times { |i| table << {i, -1, i} }
-      table << {0, -1, 0}
-      table << {0, -1, 0}
-      table
-    end
-
-    # Pushes the byte string for dictionary entry *code* onto *stack* by walking
-    # the entry's prev-pointer chain back to its root literal. The chain yields
-    # bytes in reverse, so the caller pops them off `stack` for forward order.
-    # Shared by `lzw_decompress`'s two emit branches (in-table code, KwKwK case).
-    private def lzw_push_string(stack : Array(Int32), table : Array(Tuple(Int32, Int32, Int32)), code : Int32)
-      i = code
-      while i >= 0
-        stack << table[i][0]
-        i = table[i][1]
+      img.bmp = Bitmap.new(h) do |y|
+        k = lines[y] * w
+        Array(Pixel).new(w) do |x|
+          (i = indices[k + x]?) ? colors.unsafe_fetch(i) : Pixel.new(0, 0, 0, 0)
+        end
       end
     end
 
-    # LZW decompression ported from tng.js / ka-cs-programs gif-reader (MIT).
-    # *expected* is the final index count (image `width*height`): the output
-    # array is presized toward it (avoiding most reallocations + copies as it
-    # fills) and decoding stops once it is reached, so a stream that keeps
-    # going past the frame can't balloon memory.
-    private def lzw_decompress(input : Bytes, code_size : Int32, expected : Int32 = 0) : Array(Int32)
-      bit_depth = code_size + 1
+    # Most entries an LZW table holds: codes are at most 12 bits wide.
+    LZW_MAX = 4096
+
+    # LZW decompression, returning at most *expected* color indices (the
+    # image's `width * height`); fewer if the stream ends early or is corrupt.
+    #
+    # A table entry is the string of an earlier entry (*prefix*) plus one index
+    # (*suffix*). Its length is known, so each string is written straight to
+    # its place in the output, back to front, dropping what falls past the end.
+    private def lzw_decompress(input : Bytes, code_size : Int32, expected : Int32) : Bytes
+      pixels = Bytes.new(expected)
+      pos = 0
       cc = 1 << code_size
       eoi = cc + 1
-      stack = [] of Int32
-      # Initialise the dictionary to its post-Clear state up front. A
-      # spec-conformant stream opens with a Clear code, whose handler below
-      # reinitialises identically, so valid input is unaffected. A corrupt
-      # stream omitting that leading Clear would otherwise hit the
-      # `old_code == -1` path with `table` empty and raise a raw IndexError.
-      table = lzw_init_table(cc)
-      ntable = cc + 2
-      old_code = -1
-      buffer = 0
-      nbuffer = 0
+      prefix = StaticArray(UInt16, LZW_MAX).new(0_u16)
+      suffix = StaticArray(UInt8, LZW_MAX).new(0_u8)
+      first = StaticArray(UInt8, LZW_MAX).new(0_u8)
+      length = StaticArray(Int32, LZW_MAX).new(1)
+      cc.times { |i| suffix[i] = first[i] = i.to_u8! }
+
+      # The table starts in its post-Clear state, for streams that omit the
+      # leading Clear code. The slots of the Clear and EOI codes stay unused.
+      size = cc + 2
+      bits = code_size + 1
+      old = -1
+      acc = 0_u32 # bits read but not consumed, the next code lowest
+      nacc = 0
       p = 0
-      # Presized from the input as well as *expected*, so a few bytes of data
-      # declaring a huge frame reserve little; the array grows if it must.
-      buf = expected > 0 ? Array(Int32).new(Math.min(expected.to_i64, input.size.to_i64 * 8 + 256).to_i) : [] of Int32
-      max_elem = 1 << bit_depth
 
-      loop do
-        if stack.empty?
-          bits = bit_depth
-          read = 0
-          ans = 0
-          while read < bits
-            if nbuffer == 0
-              return buf if p >= input.size
-              buffer = input[p].to_i
-              p += 1
-              nbuffer = 8
-            end
-            n = Math.min(bits - read, nbuffer)
-            ans |= (buffer & ((1 << n) - 1)) << read
-            read += n
-            nbuffer -= n
-            buffer >>= n
-          end
-          code = ans
+      while pos < expected
+        while nacc < bits
+          return pixels[0, pos] if p >= input.size
+          acc |= input[p].to_u32 << nacc
+          nacc += 8
+          p += 1
+        end
+        code = (acc & ((1_u32 << bits) - 1)).to_i
+        acc >>= bits
+        nacc -= bits
 
-          break if code == eoi
-
-          if code == cc
-            table = lzw_init_table(cc)
-            bit_depth = code_size + 1
-            max_elem = 1 << bit_depth
-            ntable = cc + 2
-            old_code = -1
-            next
-          end
-
-          if old_code == -1
-            # The first data code must reference an existing dictionary entry
-            # (a literal, < cc). A corrupt stream whose first code lands in the
-            # not-yet-defined range [cc+2, max_elem) would index `table` past
-            # its end; stop cleanly instead.
-            break if code >= ntable
-            old_code = code
-            buf << table[code][0]
-            next
-          end
-
-          if code < ntable
-            lzw_push_string(stack, table, code)
-            table << {table[code][2], old_code, table[old_code][2]}
-            ntable += 1
-          else
-            # `code >= ntable`: only `code == ntable` is valid (the KwKwK case,
-            # resolved by the entry appended just below). A corrupt `code >
-            # ntable` references an entry that still won't exist after the
-            # append, so `table[code]` would raise IndexError — bail out instead.
-            break if code > ntable
-            k = table[old_code][2]
-            table << {k, old_code, k}
-            ntable += 1
-            lzw_push_string(stack, table, code)
-          end
-
-          old_code = code
-          if ntable == max_elem
-            bit_depth += 1
-            bit_depth = 12 if bit_depth > 12
-            max_elem = 1 << bit_depth
-          end
+        break if code == eoi
+        if code == cc
+          size = cc + 2
+          bits = code_size + 1
+          old = -1
+          next
         end
 
-        break if stack.empty?
-        buf << stack.pop
-        break if buf.size == expected
+        # Only `size` itself may be ahead of the table (the entry added just
+        # below), and only after a previous code; anything else is corrupt.
+        break if code > size || (code == size && old == -1)
+
+        if old != -1 && size < LZW_MAX
+          prefix[size] = old.to_u16!
+          suffix[size] = first[code == size ? old : code]
+          first[size] = first[old]
+          length[size] = length[old] + 1
+          size += 1
+          bits += 1 if size == (1 << bits) && bits < 12
+        end
+
+        old = code
+        stop = pos + length[code]
+        i = stop - 1
+        while i >= pos
+          pixels[i] = suffix[code] if i < expected
+          code = prefix[code].to_i
+          i -= 1
+        end
+        pos = Math.min(stop, expected)
       end
 
-      buf
+      pixels[0, pos]
     end
 
     private def u16(b : Bytes, i : Int32) : UInt16
