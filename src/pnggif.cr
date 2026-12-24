@@ -1027,6 +1027,10 @@ module PNGGIF
   # reader from ka-cs-programs/gif-reader.js (MIT). Produces one `Image` per
   # frame with an RGBA bitmap.
   class GIF
+    # Raised when the file ends within a block.
+    class Truncated < Exception
+    end
+
     # A decoded GIF frame.
     class Image
       property left = 0
@@ -1124,6 +1128,10 @@ module PNGGIF
         end
       end
       p
+    rescue ex : Truncated
+      # Keep the images decoded before the file was cut off.
+      raise ex if @images.empty?
+      p
     end
 
     private def parse_extension(buf : Bytes, p : Int32) : Int32
@@ -1131,12 +1139,12 @@ module PNGGIF
       # unconditionally; guard them so a file truncated inside an extension
       # raises a clean decode error instead of a raw IndexError.
       # (`skip_subblocks`/`gather_subblocks` self-guard their variable-length tails.)
-      raise "bad gif: truncated extension" unless p < buf.size
+      raise Truncated.new("bad gif: truncated extension") unless p < buf.size
       label = buf[p]
       p += 1
       if label == 0xf9 # graphic control
         # block-size(1) + fields(1) + delay(2) + transparent-index(1) = 5 bytes.
-        raise "bad gif: truncated graphic-control extension" unless p + 5 <= buf.size
+        raise Truncated.new("bad gif: truncated graphic-control extension") unless p + 5 <= buf.size
         p += 1 # block size (always 4)
         fields = buf[p].to_i
         @gc_dispose = (fields >> 2) & 0x07
@@ -1150,7 +1158,7 @@ module PNGGIF
         p = skip_subblocks(buf, p)
       elsif label == 0xff # application extension (NETSCAPE loop count)
         # block-size(1) + 8-byte id + 3-byte auth code = 12 bytes.
-        raise "bad gif: truncated application extension" unless p + 12 <= buf.size
+        raise Truncated.new("bad gif: truncated application extension") unless p + 12 <= buf.size
         p += 1 # block size (always 11)
         id = String.new(buf[p, 8])
         auth = String.new(buf[p + 8, 3])
@@ -1211,7 +1219,7 @@ module PNGGIF
       # The 9-byte image descriptor (offsets, size, flags) is read
       # unconditionally below; guard it so a file truncated at/after the `0x2c`
       # separator raises a clean decode error instead of a raw IndexError.
-      raise "bad gif image: truncated image descriptor" unless p + 9 <= buf.size
+      raise Truncated.new("bad gif image: truncated image descriptor") unless p + 9 <= buf.size
       img.left = u16(buf, p).to_i; p += 2
       img.top = u16(buf, p).to_i; p += 2
       img.width = u16(buf, p).to_i; p += 2
@@ -1233,13 +1241,13 @@ module PNGGIF
         total = 1 << lctsize
         # A truncated file may declare a local color table (up to 256x3 bytes)
         # that runs past the buffer, mirroring the global color table guard.
-        raise "bad gif image: truncated local color table" unless p + total * 3 <= buf.size
+        raise Truncated.new("bad gif image: truncated local color table") unless p + total * 3 <= buf.size
         p = read_color_table(buf, p, total, table)
       end
 
       # The LZW minimum-code-size byte follows the (optional) local color table;
       # guard it too, since truncation exactly here would read one byte past the end.
-      raise "bad gif image: truncated image data" unless p < buf.size
+      raise Truncated.new("bad gif image: truncated image data") unless p < buf.size
       code_size = buf[p].to_i; p += 1
       # The GIF LZW minimum code size is 2..8 (the color-table bit depth). A
       # corrupt value would make `lzw_decompress`'s literal codes overrun its

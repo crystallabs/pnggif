@@ -101,4 +101,14 @@ describe "malformed GIF" do
   it "ignores an image without pixels" do
     expect_raises(Exception, /no image data/) { PNGGIF::PNG.new(gif_of({1, 1}, {0, 1})) }
   end
+
+  it "keeps the images before a truncated block" do
+    whole = TRANSPARENT_GIF[0, TRANSPARENT_GIF.size - 1]
+    { {0x21}, {0x21, 0xf9, 4}, {0x21, 0xff, 11}, {0x2c, 0} }.each do |tail|
+      io = IO::Memory.new
+      io.write whole
+      tail.each { |b| io.write_byte b.to_u8 }
+      PNGGIF::GIF.new(io.to_slice).images.size.should eq 1
+    end
+  end
 end
