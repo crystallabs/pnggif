@@ -69,4 +69,15 @@ describe PNGGIF::VideoSource do
       end
     end
   end
+
+  it "decodes the same stream it measured when there are several" do
+    with_ffmpeg do |dir|
+      ffmpeg "-f", "lavfi", "-i", "color=red:s=32x32:r=5:d=0.4", "-f", "lavfi", "-i", "color=blue:s=128x64:r=5:d=0.4",
+        "-map", "0", "-map", "1", "-c:v", "mpeg4", "#{dir}/two.mkv"
+      png = Video.decode("#{dir}/two.mkv").should_not be_nil
+      {png.width, png.height}.should eq({32, 32})
+      png.bmp[5][5].r.should be > 200
+      png.bmp[5][5].b.should be < 50
+    end
+  end
 end

@@ -46,6 +46,12 @@ module PNGGIF
     # (commonly audio-only); use `.ogv` for Ogg video.
     EXTENSIONS = %w[mp4 m4v mkv webm mov avi wmv flv mpg mpeg mpe ogv ts 3gp]
 
+    # The stream to probe and to decode: the first video one that isn't cover
+    # art. Left to itself, ffmpeg picks the largest, which need not be the one
+    # ffprobe measured.
+    # :nodoc:
+    STREAM = "V:0"
+
     # Decoder strategy for a video source.
     enum Mode
       Eager  # decode all frames into memory (short, looping clips)
@@ -279,6 +285,7 @@ module PNGGIF
     def ffmpeg_args(file : String, w : Int32, h : Int32, fps : Float64) : Array(String)
       ["-hide_banner", "-loglevel", "error",
        "-i", input_url(file),
+       "-map", "0:#{STREAM}",
        "-vf", "fps=#{fps},scale=#{w}:#{h}:flags=bilinear",
        "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]
     end
@@ -330,7 +337,7 @@ module PNGGIF
     def ffprobe_fields(file : String, entries : String) : Hash(String, String)?
       stdout = IO::Memory.new
       status = Process.run("ffprobe", [
-        "-v", "error", "-select_streams", "v:0",
+        "-v", "error", "-select_streams", STREAM,
         "-show_entries", "stream=#{entries}",
         "-of", "default=noprint_wrappers=1:nokey=0", input_url(file),
       ], output: stdout, error: Process::Redirect::Close)
