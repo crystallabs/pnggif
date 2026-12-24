@@ -381,6 +381,11 @@ module PNGGIF
           y -= 1; x += 1; dx += 2_i64 * b2; dy -= 2_i64 * a2; d2 += dx - dy + a2
         end
       end
+      # On flat ellipses `y` runs out before `x` has reached the tips.
+      while x <= a
+        four_way cx, cy, x, 0
+        x += 1
+      end
     end
 
     private def four_way(cx : Int32, cy : Int32, x : Int32, y : Int32) : Nil
