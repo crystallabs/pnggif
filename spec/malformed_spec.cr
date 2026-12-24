@@ -73,4 +73,15 @@ describe "malformed GIF" do
     image = PNGGIF::GIF.new(gif_of({2, 2}, {2, 2}, Bytes[0b00_001_100])).images.first
     image.bmp.map(&.map(&.a)).should eq [[255, 0], [0, 0]]
   end
+
+  it "takes a zero logical screen size from the image" do
+    png = PNGGIF::PNG.new(gif_of({0, 0}, {3, 2}))
+    {png.width, png.height, png.canvas_width, png.canvas_height}.should eq({3, 2, 3, 2})
+    png.bmp.map(&.size).should eq [3, 3]
+    expect_raises(Exception, /pixel limit/) { PNGGIF::PNG.new(gif_of({0, 1}, {3, 2}), max_pixels: 2) }
+  end
+
+  it "ignores an image without pixels" do
+    expect_raises(Exception, /no image data/) { PNGGIF::PNG.new(gif_of({1, 1}, {0, 1})) }
+  end
 end

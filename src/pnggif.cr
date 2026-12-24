@@ -1077,6 +1077,14 @@ module PNGGIF
 
       parse_blocks(buf, p)
       raise "no image data or bad decompress" if @images.empty?
+
+      # Some files leave the logical screen size zero; like browsers, take it
+      # from the images then.
+      if @width == 0 || @height == 0
+        @width = @images.max_of { |img| img.left + img.width } if @width == 0
+        @height = @images.max_of { |img| img.top + img.height } if @height == 0
+        PNGGIF.check_pixels @width, @height, @max_pixels, "gif"
+      end
     end
 
     # Reads *total* RGB color-table entries (3 bytes each) starting at *p* into
@@ -1231,8 +1239,11 @@ module PNGGIF
       img.delay = @gc_delay
       img.dispose_method = @gc_dispose
       indices = lzw_decompress(lzw, code_size, img.width * img.height)
-      build_gif_bitmap img, indices, table, @gc_transparent
-      @images << img
+      # An image without pixels shows nothing and has no usable bitmap.
+      unless img.width == 0 || img.height == 0
+        build_gif_bitmap img, indices, table, @gc_transparent
+        @images << img
+      end
 
       # Reset transient graphic-control state after consuming it.
       @gc_delay = 0
