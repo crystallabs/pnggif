@@ -266,11 +266,19 @@ module PNGGIF
       nil
     end
 
+    # How to name *file* to ffmpeg/ffprobe. A bare local name such as
+    # `12:30.mp4` or `-a.mp4` would be taken for a protocol or an option;
+    # anything that isn't a local file (a URL) is passed as is.
+    # :nodoc:
+    def input_url(file : String) : String
+      File.exists?(file) ? "file:#{file}" : file
+    end
+
     # ffmpeg argv that decodes *file* to raw RGBA frames of *w*×*h* at *fps*.
     # :nodoc:
     def ffmpeg_args(file : String, w : Int32, h : Int32, fps : Float64) : Array(String)
       ["-hide_banner", "-loglevel", "error",
-       "-i", file,
+       "-i", input_url(file),
        "-vf", "fps=#{fps},scale=#{w}:#{h}:flags=bilinear",
        "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]
     end
@@ -324,7 +332,7 @@ module PNGGIF
       status = Process.run("ffprobe", [
         "-v", "error", "-select_streams", "v:0",
         "-show_entries", "stream=#{entries}",
-        "-of", "default=noprint_wrappers=1:nokey=0", file,
+        "-of", "default=noprint_wrappers=1:nokey=0", input_url(file),
       ], output: stdout, error: Process::Redirect::Close)
       return unless status.success?
       fields = {} of String => String

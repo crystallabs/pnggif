@@ -58,4 +58,15 @@ describe PNGGIF::VideoSource do
       Video.mode("#{dir}/a.mkv", max_frames: 30).eager?.should be_true
     end
   end
+
+  it "opens local files whose names look like a protocol or an option" do
+    with_ffmpeg do |dir|
+      Dir.cd(dir) do
+        {"12:30.mp4", "-a.mp4"}.each do |name|
+          make_video name
+          Video.decode(name).should_not be_nil
+        end
+      end
+    end
+  end
 end
