@@ -49,6 +49,20 @@ describe PNGGIF::PNG do
       (png.bmp[3][4].r - want[3][4].r).abs.should be < 40
     end
 
+    it "applies the EXIF orientation of a JPEG" do
+      pending! "ImageMagick not installed" unless PNGGIF::PNG::IMAGEMAGICK.any? { |c| Process.find_executable(c) }
+      jpeg = File.read(File.join(__DIR__, "fixtures", "rgb8.jpg")).to_slice
+      io = IO::Memory.new
+      io.write jpeg[0, 2] # SOI, then an APP1 segment saying "rotate 90 degrees"
+      io.write Bytes[0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0,
+        0x49, 0x49, 0x2a, 0, 8, 0, 0, 0,             # little-endian TIFF, IFD at 8
+        1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, # one entry: Orientation = 6
+        0, 0, 0, 0]
+      io.write jpeg[2..]
+      png = PNGGIF::PNG.new(io.to_slice)
+      {png.width, png.height}.should eq({7, 9})
+    end
+
     it "raises for a buffer that is neither PNG nor GIF and cannot be converted" do
       # No real image; ImageMagick (if present) also rejects it, so either
       # branch ends in the same "cannot decode image" failure.

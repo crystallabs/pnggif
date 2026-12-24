@@ -1007,7 +1007,9 @@ module PNGGIF
       cmd = IMAGEMAGICK.find { |name| Process.find_executable(name) }
       raise "cannot decode image: install ImageMagick (`magick` or `convert`) for non-PNG/GIF formats" unless cmd
       stdout = IO::Memory.new
-      status = Process.run(cmd, ["-", "png:-"], input: IO::Memory.new(input), output: stdout, error: Process::Redirect::Close)
+      # Only the first image of a multi-image file is used, and PNG has no
+      # widely honoured orientation, so a camera's EXIF one is applied here.
+      status = Process.run(cmd, ["-[0]", "-auto-orient", "png:-"], input: IO::Memory.new(input), output: stdout, error: Process::Redirect::Close)
       raise "cannot decode image: ImageMagick `#{cmd}` could not convert it" unless status.success?
       stdout.to_slice
     end
